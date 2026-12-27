@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT
+-- Pointwise toroidal splat and leftmost-void-search specs for `three_gpu_pathtracer_base`.
+-- Re-exports `dsp_core` lane helpers with zero duplicates.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary32
+from RattleIntegers.Integer use pos, ℤ
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use cond, ◌&&◌
+from std.List use List
+
+-- +Infinity in IEEE-754 binary32 (`0x7F800000` = 2139095040).
+abbrev pub pos_inf32 : Float
+pos_inf32 = of_bits binary32 2139095040
+
+-- Forward toroidal coordinate: center `c`, LUT offset `p` (representing signed `p - radius`).
+abbrev pub torus_fwd : (size radius c p : ℕ) → ℕ
+torus_fwd size radius c p = (c + size + p - radius) % size
+
+-- Inverse toroidal offset: unique `p in [0, size)` such that `torus_fwd size radius c p == s`.
+abbrev pub torus_inv : (size radius c s : ℕ) → ℕ
+torus_inv size radius c s = (s + size + radius - c) % size
+
+-- Order-independent closed-form pointwise spec for one cell of `update_score` when `2*radius + 1 <= size`.
+abbrev pub torus_splat_cell : List Float → List Float → (size radius x y : ℕ) → Float → ℕ → Float
+torus_splat_cell score lut size radius x y mult idx =
+    let lw = 2 * radius + 1 in
+    let sx = idx % size in
+    let sy = idx / size in
+    let px = torus_inv size radius x sx in
+    let py = torus_inv size radius y sy in
+    cond (ltb idx (size * size) && ltb px lw && ltb py lw)
+        (add binary32 (lane_f32 score idx) (mul binary32 mult (lane_f32 lut (py * lw + px))))
+        (lane_f32 score idx)
+
+-- One step of the flat leftmost-minimum void search.
+abbrev pub void_step : (Float × ℤ) → Float → ℕ → ℕ → (Float × ℤ)
+void_step best s p idx =
+    cond (eqb p 0 && lt s best.0) (s, pos idx) best
+
+-- Leftmost-minimum void search over `[start, start + count)` starting from accumulator `init`.
+abbrev pub find_void_range : List Float → List ℕ → (start count : ℕ) → (Float × ℤ) → (Float × ℤ)
+find_void_range _ _ _ zero init = init
+find_void_range score pat start (suc rem) init =
+    let next = void_step init (lane_f32 score start) (get_or pat start 1) start in
+    find_void_range score pat (suc start) rem next

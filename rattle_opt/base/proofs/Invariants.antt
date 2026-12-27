@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lanes use lane_f32
+from Rattle.three_gpu_pathtracer_base.crate.given use find_void_base-given, update_score_base-given
+from Rattle.three_gpu_pathtracer_base.specs use
+    find_void_range, pos_inf32, torus_fwd, torus_inv, torus_splat_cell
+from RattleIeee.Float use canonicalize
+from RattleIntegers.Integer use pos, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+abbrev pub update_score_base {𝓁} : update_score_base-given {𝓁, _}
+update_score_base = record {
+  loop_px = λ now.
+    let size = now.args.size in
+    let radius = now.args.radius in
+    let lw = now.lw in
+    let x = now.args.x in
+    let y = now.args.y in
+    let mult = now.args.mult in
+    let orig = now.args.score.old in
+    let cur = now.score.old in
+    let lut = now.args.lut.now in
+    (now.px ≤ lw)
+    × (length cur ≡ length orig)
+    × ((idx : ℕ) → idx < length orig
+       → canonicalize (lane_f32 cur idx)
+         ≡ canonicalize (
+             cond (ltb idx (size * size)
+                   && ltb (torus_inv size radius x (idx % size)) now.px
+                   && ltb (torus_inv size radius y (idx / size)) lw)
+               (torus_splat_cell orig lut size radius x y mult idx)
+               (lane_f32 orig idx)
+           ));
+  loop_px-measure = λ now. now.lw - now.px;
+  loop_py = λ now.
+    let size = now.args.size in
+    let radius = now.args.radius in
+    let lw = now.lw in
+    let x = now.args.x in
+    let y = now.args.y in
+    let mult = now.args.mult in
+    let orig = now.args.score.old in
+    let cur = now.score.old in
+    let lut = now.args.lut.now in
+    (now.py ≤ lw)
+    × (length cur ≡ length orig)
+    × ((idx : ℕ) → idx < length orig
+       → canonicalize (lane_f32 cur idx)
+         ≡ canonicalize (
+             let px_c = torus_inv size radius x (idx % size) in
+             let py_c = torus_inv size radius y (idx / size) in
+             cond (ltb idx (size * size)
+                   && ((ltb px_c now.px && ltb py_c lw)
+                       || (eqb px_c now.px && ltb py_c now.py)))
+               (torus_splat_cell orig lut size radius x y mult idx)
+               (lane_f32 orig idx)
+           ));
+  loop_py-measure = λ now. now.lw - now.py;
+}
+
+abbrev pub find_void_base {𝓁} : find_void_base-given {𝓁, _}
+find_void_base = record {
+  loop_i = λ now.
+    (now.i ≤ now.n)
+    × (find_void_range now.args.score.now now.args.pattern.now now.i (now.n - now.i) (now.best_val, now.best_idx)
+       ≡ find_void_range now.args.score.now now.args.pattern.now 0 now.n (pos_inf32, pos 0 -ℤ pos 1));
+  loop_i-measure = λ now. now.n - now.i;
+}

@@ -1,0 +1,515 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use
+    elem_lane_f32, simd_add_rc, simd_mul, splat_lane_eq
+from Rattle.three_gpu_pathtracer_base.specs use
+    find_void_range, pos_inf32, torus_fwd, torus_inv, torus_splat_cell
+from Rattle.three_gpu_pathtracer_base.specs.Lemmas.TorusLemmas use
+    idx_div_lt, mul_add_div, mul_add_mod, torus_fwd_inv, torus_inv_fwd
+from Rattle.three_gpu_pathtracer_opt.crate.needs use
+    find_void_opt-loop_sy-preserved-goal, splat_segment_f32x8-loop_v-preserved-goal,
+    update_score_opt-loop_ly-preserved-goal, update_score_opt-overflow_mul-lookup_row-goal,
+    update_score_opt-splat_segment_f32x8-requires-goal,
+    update_score_opt-splat_segment_f32x8-then-rem-gt0-requires-goal
+from Rattle.three_gpu_pathtracer_opt.specs.Lemmas.OptLemmas use
+    NotNanF, find_void_range_notnan, seg1_torus_eq, seg2_torus_eq, sy_step_torus_eq, void_merge,
+    void_merge_range_eq
+from Rattle.three_gpu_pathtracer_base.specs.Lemmas.TorusLemmas use find_void_range_append
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use binary32, canonicalize
+from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from native.List use elements, get_elem?-eq-get_or, get_or, length, lengths, set
+from native.Nat use mul-le-mul_right
+from std.Bool use cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, elements, lengths, canon)
+
+-- ============================================================================
+-- Kernel 1: splat_segment_f32x8 (AVX2 f32x8 loop preservation)
+-- ============================================================================
+
+pub splat_segment_f32x8-loop_v-preserved {𝓁} : splat_segment_f32x8-loop_v-preserved-goal {𝓁}
+splat_segment_f32x8-loop_v-preserved known =
+    let s_base = known.args.s_base in
+    let l_base = known.args.l_base in
+    let mult = known.args.mult in
+    let orig = known.args.score.old in
+    let cur = known.loop_v.score in
+    let nxt = known.borrow-store_f32x8.new in
+    let lut = known.args.lut.now in
+    let lx = known.loop_v.lx in
+    ( omega
+    , known.store_f32x8.ensures.len ∙ known.loop_v.invariant.1
+    , λ idx hlt.
+        known.store_f32x8.ensures.before idx omega ∙ known.loop_v.invariant.2 idx hlt
+    , λ idx hge.
+        known.store_f32x8.ensures.after idx (omega (hge, known.lx.is))
+        ∙ known.loop_v.invariant.3 idx (omega (hge, known.lx.is))
+    , λ k hk.
+        let split : (k < lx) ⊎ (lx ≤ k) = omega in
+        elim split [
+          inl prev ↦
+            let hkeep = known.store_f32x8.ensures.before (s_base + k) omega in
+            ap canonicalize hkeep ∙ known.loop_v.invariant.4 k prev
+        | inr cur_lane ↦
+            let l = k - lx in
+            let hl : l < 8 = omega (cur_lane, hk, known.lx.is) in
+            let hk_eq : s_base + k ≡ (s_base + lx) + l = omega in
+            let hl_eq : l_base + k ≡ (l_base + lx) + l = omega in
+            let hst : lane_f32 nxt (s_base + k) ≡ lane_f32 known.add-v_sum.result l =
+                ap (lane_f32 nxt) hk_eq ∙ known.store_f32x8.ensures.inside l hl in
+            let hm_l : lane_f32 known.splat-v_mult.result l ≡ mult =
+                splat_lane_eq 8 mult known.splat-v_mult.result l known.splat-v_mult.ensures.value hl in
+            let hs_l : lane_f32 known.load_f32x8-v_s.result l ≡ lane_f32 orig (s_base + k) =
+                known.load_f32x8-v_s.ensures.value l hl
+                ∙ ap (lane_f32 cur) (sym hk_eq)
+                ∙ known.loop_v.invariant.3 (s_base + k) omega in
+            let hlut_l : lane_f32 known.load_f32x8-v_l.result l ≡ lane_f32 lut (l_base + k) =
+                known.load_f32x8-v_l.ensures.value l hl
+                ∙ ap (lane_f32 lut) (sym hl_eq) in
+            let hprod : clane_f32 known.mul-v_prod.result l
+                        ≡ mul binary32 mult (lane_f32 lut (l_base + k)) =
+                simd_mul known.splat-v_mult.result known.load_f32x8-v_l.result known.mul-v_prod.result l
+                    known.mul-v_prod.ensures.value
+                    (omega only (hl, known.splat-v_mult.range-length))
+                    (omega only (hl, known.load_f32x8-v_l.range-length))
+                ∙ ap (λ a. mul binary32 a (lane_f32 known.load_f32x8-v_l.result l)) hm_l
+                ∙ ap (mul binary32 mult) hlut_l in
+            let hsum : clane_f32 known.add-v_sum.result l
+                       ≡ add binary32 (lane_f32 orig (s_base + k)) (mul binary32 mult (lane_f32 lut (l_base + k))) =
+                simd_add_rc known.load_f32x8-v_s.result known.mul-v_prod.result known.add-v_sum.result l
+                    known.add-v_sum.ensures.value
+                    (omega only (hl, known.load_f32x8-v_s.range-length))
+                    (omega only (hl, known.mul-v_prod.range-length))
+                ∙ ap (λ a. add binary32 a (clane_f32 known.mul-v_prod.result l)) hs_l
+                ∙ ap (add binary32 (lane_f32 orig (s_base + k))) hprod in
+            ap canonicalize hst ∙ hsum
+        ]
+    )
+
+-- ============================================================================
+-- Kernel 2: update_score_opt (row-major + 2-segment X split + hoisted sy)
+-- ============================================================================
+
+pub update_score_opt-overflow_mul-lookup_row {𝓁} : update_score_opt-overflow_mul-lookup_row-goal {𝓁}
+update_score_opt-overflow_mul-lookup_row known =
+    let h1 : known.loop_ly.ly * known.lw.result ≤ 4096 * known.lw.result =
+        mul-le-mul_right known.lw.result omega in
+    omega (h1, known.lw.is, known.requires, known.wide_words.address_space)
+
+pub update_score_opt-splat_segment_f32x8-requires {𝓁} : update_score_opt-splat_segment_f32x8-requires-goal {𝓁}
+update_score_opt-splat_segment_f32x8-requires known =
+    let size = known.args.size in
+    let lw = known.lw.result in
+    let hseg : known.if-x-radius.start_x + known.if-x-radius.split ≤ size =
+        elim known.if-x-radius.branch [
+          inl w1 ↦ omega (w1.if-x-radius.is, w1.start_x.is, w1.split.is, w1.start_x-is, w1.split-is)
+        | inr w1 ↦ elim w1.if-x-size.branch [
+            inl w2 ↦ omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.split.is, w2.start_x-is, w2.split-is, w1.start_x-is, w1.split-is)
+          | inr w2 ↦ omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.start_x-is, w2.split-is, w1.start_x-is, w1.split-is)
+          ]
+        ] in
+    let hsp_le : known.if-x-radius.split ≤ lw =
+        elim known.if-x-radius.branch [
+          inl w1 ↦ omega (w1.if-x-radius.is, w1.split.is, w1.split-is, known.lw.is)
+        | inr w1 ↦ elim w1.if-x-size.branch [
+            inl w2 ↦ omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.split.is, w2.split-is, w1.split-is)
+          | inr w2 ↦ omega (w2.split-is, w1.split-is)
+          ]
+        ] in
+    let hrow_bound : (known.loop_ly.sy + 1) * size ≤ size * size =
+        mul-le-mul_right size (omega only known.loop_ly.invariant.1) in
+    let hlut_bound : (known.loop_ly.ly + 1) * lw ≤ lw * lw =
+        mul-le-mul_right lw (omega only known.loop_ly-test.is) in
+    ( omega (hseg, hrow_bound, known.score_row.is, known.loop_ly.invariant.3, known.requires)
+    , grind (hsp_le, hlut_bound, known.lookup_row.is, known.lw.is, known.requires)
+    )
+
+pub update_score_opt-splat_segment_f32x8-then-rem-gt0-requires {𝓁} : update_score_opt-splat_segment_f32x8-then-rem-gt0-requires-goal {𝓁}
+update_score_opt-splat_segment_f32x8-then-rem-gt0-requires known =
+    let size = known.args.size in
+    let lw = known.lw.result in
+    let hrow_bound : (known.loop_ly.sy + 1) * size ≤ size * size =
+        mul-le-mul_right size (omega only known.loop_ly.invariant.1) in
+    let hlut_bound : (known.loop_ly.ly + 1) * lw ≤ lw * lw =
+        mul-le-mul_right lw (omega only known.loop_ly-test.is) in
+    let hsp_le : known.if-x-radius.split ≤ lw =
+        elim known.if-x-radius.branch [
+          inl w1 ↦ omega (w1.if-x-radius.is, w1.split.is, w1.split-is, known.lw.is)
+        | inr w1 ↦ elim w1.if-x-size.branch [
+            inl w2 ↦ omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.split.is, w2.split-is, w1.split-is)
+          | inr w2 ↦ omega (w2.split-is, w1.split-is)
+          ]
+        ] in
+    ( omega (hrow_bound, known.score_row.is, known.rem.is, known.lw.is, known.splat_segment_f32x8.ensures.len, known.loop_ly.invariant.3, known.requires)
+    , grind (hsp_le, hlut_bound, known.lookup_row.is, known.rem.is, known.lw.is, known.requires)
+    )
+
+pub update_score_opt-loop_ly-preserved {𝓁} : update_score_opt-loop_ly-preserved-goal {𝓁}
+update_score_opt-loop_ly-preserved known =
+    let size = known.args.size in
+    let radius = known.args.radius in
+    let lw = known.lw.result in
+    let x = known.args.x in
+    let y = known.args.y in
+    let mult = known.args.mult in
+    let orig = known.args.score.old in
+    let s0 = known.loop_ly.score in
+    let s1 = known.borrow-splat_segment_f32x8.new in
+    let s2 = known.if-rem-gt0.score in
+    let lut = known.args.lut.now in
+    let sy = known.loop_ly.sy in
+    let ly = known.loop_ly.ly in
+    let start_x = known.if-x-radius.start_x in
+    let split = known.if-x-radius.split in
+    let rem = known.rem.result in
+    let score_row = known.score_row.result in
+    let lookup_row = known.lookup_row.result in
+    -- Geometric facts about (start_x, split, rem):
+    let hgeom : (start_x + split ≤ size) × (split ≤ lw) × (rem ≤ start_x)
+                × ((lx : ℕ) → lx < split → start_x + lx ≡ torus_fwd size radius x lx)
+                × ((k : ℕ) → k < rem → k ≡ torus_fwd size radius x (split + k)) =
+        elim known.if-x-radius.branch [
+          inl w1 ↦
+            ( omega (w1.if-x-radius.is, w1.start_x.is, w1.split.is, w1.start_x-is, w1.split-is)
+            , omega (w1.if-x-radius.is, w1.split.is, w1.split-is, known.lw.is)
+            , omega (w1.if-x-radius.is, w1.start_x.is, w1.split.is, w1.start_x-is, w1.split-is, known.rem.is, known.lw.is, known.requires)
+            , λ lx hlx.
+                let t = (seg1_torus_eq size radius x lx known.requires.2 known.requires.3).0
+                            w1.if-x-radius.is (omega (hlx, w1.split.is, w1.split-is)) in
+                grind (t, w1.start_x.is, w1.start_x-is)
+            , λ k hk.
+                let t = (seg2_torus_eq size radius x k known.requires.2 known.requires.3).0
+                            w1.if-x-radius.is (omega (hk, known.rem.is, known.lw.is, w1.split.is, w1.split-is)) in
+                grind (t, w1.split.is, w1.split-is)
+            )
+        | inr w1 ↦ elim w1.if-x-size.branch [
+            inl w2 ↦
+              ( omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.split.is, w2.start_x-is, w2.split-is, w1.start_x-is, w1.split-is)
+              , omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.split.is, w2.split-is, w1.split-is)
+              , omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.split.is, w2.start_x-is, w2.split-is, w1.start_x-is, w1.split-is, known.rem.is, known.lw.is, known.requires)
+              , λ lx hlx.
+                  let t = (seg1_torus_eq size radius x lx known.requires.2 known.requires.3).1
+                              w1.if-x-radius.is (omega (w2.if-x-size.is, known.lw.is))
+                              (omega (hlx, w2.start_x.is, w2.split.is, w2.split-is, w1.split-is)) in
+                  grind (t, w2.start_x.is, w2.start_x-is, w1.start_x-is)
+              , λ k hk.
+                  let t = (seg2_torus_eq size radius x k known.requires.2 known.requires.3).1
+                              w1.if-x-radius.is (omega (w2.if-x-size.is, known.lw.is))
+                              (omega (hk, known.rem.is, known.lw.is, w2.start_x.is, w2.split.is, w2.split-is, w1.split-is)) in
+                  grind (t, w2.start_x.is, w2.split.is, w2.split-is, w1.split-is)
+              )
+          | inr w2 ↦
+              ( omega (w1.if-x-radius.is, w2.if-x-size.is, w2.start_x.is, w2.start_x-is, w2.split-is, w1.start_x-is, w1.split-is)
+              , omega (w2.split-is, w1.split-is)
+              , omega (known.rem.is, w2.split-is, w1.split-is)
+              , λ lx hlx.
+                  let t = (seg1_torus_eq size radius x lx known.requires.2 known.requires.3).2
+                              w1.if-x-radius.is (omega (w2.if-x-size.is, known.lw.is))
+                              (omega (hlx, w2.split-is, w1.split-is, known.lw.is)) in
+                  grind (t, w2.start_x.is, w2.start_x-is, w1.start_x-is)
+              , λ k hk. absurd (omega (hk, known.rem.is, w2.split-is, w1.split-is))
+              )
+          ]
+        ] in
+    let hsy_next : (known.if-sy-size.sy < size) × (known.if-sy-size.sy ≡ torus_fwd size radius y known.ly.result) =
+        let hstep = sy_step_torus_eq size radius y ly sy known.requires.2 known.requires.4
+                        known.loop_ly.invariant.1 known.loop_ly.invariant.2 in
+        elim known.if-sy-size.branch [
+          inl w ↦ (omega (w.sy-is, known.requires), grind (hstep, w.if-sy-size.is, w.sy-is, known.sy.is, known.ly.is))
+        | inr w ↦ (omega (w.if-sy-size.is, w.sy-is, known.sy.is, known.loop_ly.invariant.1),
+                   grind (hstep, w.if-sy-size.is, w.sy-is, known.sy.is, known.ly.is))
+        ] in
+    let hlen_s2 : length s2 ≡ length orig =
+        elim known.if-rem-gt0.branch [
+          inl w ↦ ap length w.score-is ∙ w.splat_segment_f32x8-then-rem-gt0.ensures.len
+                  ∙ known.splat_segment_f32x8.ensures.len ∙ known.loop_ly.invariant.3
+        | inr w ↦ ap length w.score-is ∙ known.splat_segment_f32x8.ensures.len ∙ known.loop_ly.invariant.3
+        ] in
+    -- Helper: segment 2 keeps any index `< score_row` or `>= score_row + rem` equal to `s1`.
+    let s2_before : (idx : ℕ) → idx < score_row → lane_f32 s2 idx ≡ lane_f32 s1 idx =
+        λ idx hlt. elim known.if-rem-gt0.branch [
+          inl w ↦ ap (λ xs. lane_f32 xs idx) w.score-is ∙ w.splat_segment_f32x8-then-rem-gt0.ensures.before idx hlt
+        | inr w ↦ ap (λ xs. lane_f32 xs idx) w.score-is
+        ] in
+    let s2_after : (idx : ℕ) → score_row + rem ≤ idx → lane_f32 s2 idx ≡ lane_f32 s1 idx =
+        λ idx hge. elim known.if-rem-gt0.branch [
+          inl w ↦ ap (λ xs. lane_f32 xs idx) w.score-is ∙ w.splat_segment_f32x8-then-rem-gt0.ensures.after idx hge
+        | inr w ↦ ap (λ xs. lane_f32 xs idx) w.score-is
+        ] in
+    ( omega
+    , hsy_next.0
+    , hsy_next.1
+    , hlen_s2
+    , λ idx hidx.
+        let csz : (idx < size * size) ⊎ (size * size ≤ idx) = omega in
+        elim csz [
+          inr hoog ↦
+            let hrow_bound : (sy + 1) * size ≤ size * size =
+                mul-le-mul_right size (omega only known.loop_ly.invariant.1) in
+            let hge1 : score_row + start_x + split ≤ idx = omega (hoog, hrow_bound, hgeom.0, known.score_row.is) in
+            let hge2 : score_row + rem ≤ idx = omega (hoog, hrow_bound, hgeom.0, hgeom.2, known.score_row.is) in
+            let hk2 = s2_after idx hge2 in
+            let hk1 = known.splat_segment_f32x8.ensures.after idx hge1 in
+            let hprev = known.loop_ly.invariant.4 idx hidx in
+            grind (hk2, hk1, hprev, hoog)
+        | inl hin ↦
+            let row_y = idx / size in
+            let col_x = idx % size in
+            let hcol_lt : col_x < size = grind in
+            let hrow_lt : row_y < size = idx_div_lt idx size omega hin in
+            let crow : (row_y < sy) ⊎ (row_y ≡ sy) ⊎ (sy < row_y) = omega in
+            elim crow [
+              inl rlt ↦
+                let hidx_lt : idx < score_row =
+                    let hm : (row_y + 1) * size ≤ sy * size = mul-le-mul_right size omega in
+                    let hdm : row_y * size + col_x ≡ idx = grind in
+                    omega (hm, hdm, hcol_lt, known.score_row.is) in
+                let hk2 = s2_before idx hidx_lt in
+                let hk1 = known.splat_segment_f32x8.ensures.before idx omega in
+                let hprev = known.loop_ly.invariant.4 idx hidx in
+                let hne_y : torus_inv size radius y row_y ≡ ly → ⊥ =
+                    λ eqy.
+                        let hs : row_y ≡ sy =
+                            sym (torus_fwd_inv size radius y row_y omega omega hrow_lt)
+                            ∙ ap (torus_fwd size radius y) eqy
+                            ∙ sym known.loop_ly.invariant.2 in
+                        omega in
+                let cy_lt : (torus_inv size radius y row_y < ly) ⊎ (ly < torus_inv size radius y row_y) =
+                    let t : (torus_inv size radius y row_y < ly) ⊎ (torus_inv size radius y row_y ≡ ly) ⊎ (ly < torus_inv size radius y row_y) = omega in
+                    elim t [ inl a ↦ inl a | inr (inl e) ↦ absurd (hne_y e) | inr (inr b) ↦ inr b ] in
+                elim cy_lt [
+                  inl a ↦ grind (hk2, hk1, hprev, a, known.ly.is)
+                | inr b ↦ grind (hk2, hk1, hprev, b, known.ly.is)
+                ]
+            | inr (inr rgt) ↦
+                let hidx_ge : score_row + size ≤ idx =
+                    let hm : (sy + 1) * size ≤ row_y * size = mul-le-mul_right size omega in
+                    let hdm : row_y * size + col_x ≡ idx = grind in
+                    omega (hm, hdm, known.score_row.is) in
+                let hk2 = s2_after idx (omega (hidx_ge, hgeom.0, hgeom.2)) in
+                let hk1 = known.splat_segment_f32x8.ensures.after idx (omega (hidx_ge, hgeom.0)) in
+                let hprev = known.loop_ly.invariant.4 idx hidx in
+                let hne_y : torus_inv size radius y row_y ≡ ly → ⊥ =
+                    λ eqy.
+                        let hs : row_y ≡ sy =
+                            sym (torus_fwd_inv size radius y row_y omega omega hrow_lt)
+                            ∙ ap (torus_fwd size radius y) eqy
+                            ∙ sym known.loop_ly.invariant.2 in
+                        omega in
+                let cy_lt : (torus_inv size radius y row_y < ly) ⊎ (ly < torus_inv size radius y row_y) =
+                    let t : (torus_inv size radius y row_y < ly) ⊎ (torus_inv size radius y row_y ≡ ly) ⊎ (ly < torus_inv size radius y row_y) = omega in
+                    elim t [ inl a ↦ inl a | inr (inl e) ↦ absurd (hne_y e) | inr (inr b) ↦ inr b ] in
+                elim cy_lt [
+                  inl a ↦ grind (hk2, hk1, hprev, a, known.ly.is)
+                | inr b ↦ grind (hk2, hk1, hprev, b, known.ly.is)
+                ]
+            | inr (inl req) ↦
+                let hidx_eq : idx ≡ score_row + col_x =
+                    let hdm : row_y * size + col_x ≡ idx = grind in
+                    grind (hdm, req, known.score_row.is) in
+                let hpy_inv : torus_inv size radius y row_y ≡ ly =
+                    ap (torus_inv size radius y) (req ∙ known.loop_ly.invariant.2)
+                    ∙ torus_inv_fwd size radius y ly omega omega omega in
+                let hprev_orig : canonicalize (lane_f32 s0 idx) ≡ canonicalize (lane_f32 orig idx) =
+                    let h0 = known.loop_ly.invariant.4 idx hidx in
+                    grind (h0, hpy_inv) in
+                let cx_seg : (col_x < rem) ⊎ ((start_x ≤ col_x) × (col_x < start_x + split))
+                             ⊎ ((rem ≤ col_x) × (col_x < start_x)) ⊎ (start_x + split ≤ col_x) =
+                    omega only hgeom.2 in
+                elim cx_seg [
+                  inl hseg2 ↦
+                    let hrem_pos : 0 < rem = omega in
+                    let hpx_eq : torus_inv size radius x col_x ≡ split + col_x =
+                        ap (torus_inv size radius x) (hgeom.4 col_x hseg2)
+                        ∙ torus_inv_fwd size radius x (split + col_x) omega omega
+                            (omega (hseg2, known.rem.is, known.lw.is, known.requires)) in
+                    let hs1_eq : lane_f32 s1 idx ≡ lane_f32 s0 idx =
+                        known.splat_segment_f32x8.ensures.before idx (omega (hidx_eq, hseg2, hgeom.2)) in
+                    let hs2_in : canonicalize (lane_f32 s2 idx)
+                                 ≡ add binary32 (lane_f32 s1 idx) (mul binary32 mult (lane_f32 lut (lookup_row + split + col_x))) =
+                        elim known.if-rem-gt0.branch [
+                          inl w ↦
+                            ap (λ xs. canonicalize (lane_f32 xs idx)) w.score-is
+                            ∙ ap (λ t. canonicalize (lane_f32 w.borrow-splat_segment_f32x8-then-rem-gt0.new t)) hidx_eq
+                            ∙ w.splat_segment_f32x8-then-rem-gt0.ensures.inside col_x hseg2
+                            ∙ ap (λ t. add binary32 (lane_f32 s1 t) (mul binary32 mult (lane_f32 lut (lookup_row + split + col_x)))) (sym hidx_eq)
+                        | inr w ↦ absurd (omega (hrem_pos, w.if-rem-gt0.is))
+                        ] in
+                    let hsplat : canonicalize (torus_splat_cell orig lut size radius x y mult idx)
+                                 ≡ add binary32 (lane_f32 orig idx) (mul binary32 mult (lane_f32 lut (ly * lw + (split + col_x)))) =
+                        grind (canon, hin, hpy_inv, hpx_eq, known.rem.is, known.lw.is, known.loop_ly-test.is, hseg2) in
+                    grind (canon, hs2_in, hs1_eq, hprev_orig, hsplat, hin, hpy_inv, hpx_eq, known.rem.is, known.lookup_row.is, known.ly.is, hseg2)
+                | inr (inl (hlo, hhi)) ↦
+                    let lx = col_x - start_x in
+                    let hlx : lx < split = omega in
+                    let hpx_eq : torus_inv size radius x col_x ≡ lx =
+                        let h1 : start_x + lx ≡ col_x = omega in
+                        ap (torus_inv size radius x) (sym h1 ∙ hgeom.3 lx hlx)
+                        ∙ torus_inv_fwd size radius x lx omega omega (omega (hlx, hgeom.1, known.lw.is, known.requires)) in
+                    let hk2 : lane_f32 s2 idx ≡ lane_f32 s1 idx =
+                        s2_after idx (omega (hidx_eq, hlo, hgeom.2)) in
+                    let hidx_s1 : idx ≡ (score_row + start_x) + lx = omega (hidx_eq, hlo) in
+                    let hs1_in : canonicalize (lane_f32 s1 idx)
+                                 ≡ add binary32 (lane_f32 s0 idx) (mul binary32 mult (lane_f32 lut (lookup_row + lx))) =
+                        ap (λ t. canonicalize (lane_f32 s1 t)) hidx_s1
+                        ∙ known.splat_segment_f32x8.ensures.inside lx hlx
+                        ∙ ap (λ t. add binary32 (lane_f32 s0 t) (mul binary32 mult (lane_f32 lut (lookup_row + lx)))) (sym hidx_s1) in
+                    let hsplat : canonicalize (torus_splat_cell orig lut size radius x y mult idx)
+                                 ≡ add binary32 (lane_f32 orig idx) (mul binary32 mult (lane_f32 lut (ly * lw + lx))) =
+                        grind (canon, hin, hpy_inv, hpx_eq, hgeom.1, known.lw.is, known.loop_ly-test.is, hlx) in
+                    grind (canon, hk2, hs1_in, hprev_orig, hsplat, hin, hpy_inv, hpx_eq, hgeom.1, known.lookup_row.is, known.ly.is, hlx)
+                | inr (inr hgap) ↦
+                    let hk2 : lane_f32 s2 idx ≡ lane_f32 s1 idx =
+                        elim hgap [
+                          inl (a, _) ↦ s2_after idx (omega (hidx_eq, a))
+                        | inr b ↦ s2_after idx (omega (hidx_eq, b, hgeom.2))
+                        ] in
+                    let hk1 : lane_f32 s1 idx ≡ lane_f32 s0 idx =
+                        elim hgap [
+                          inl (_, b) ↦ known.splat_segment_f32x8.ensures.before idx (omega (hidx_eq, b))
+                        | inr b ↦ known.splat_segment_f32x8.ensures.after idx (omega (hidx_eq, b))
+                        ] in
+                    -- Prove `lw <= torus_inv size radius x col_x` by contradiction.
+                    let hpx_ge : lw ≤ torus_inv size radius x col_x =
+                        let c : (torus_inv size radius x col_x < lw) ⊎ (lw ≤ torus_inv size radius x col_x) = omega in
+                        elim c [
+                          inr ok ↦ ok
+                        | inl bad ↦
+                            let p = torus_inv size radius x col_x in
+                            let hfwd : torus_fwd size radius x p ≡ col_x =
+                                torus_fwd_inv size radius x col_x omega omega hcol_lt in
+                            let cs : (p < split) ⊎ (split ≤ p) = omega in
+                            elim cs [
+                              inl hp1 ↦
+                                let heq_x : start_x + p ≡ col_x = hgeom.3 p hp1 ∙ hfwd in
+                                elim hgap [ inl (_, b) ↦ absurd (omega (heq_x, b)) | inr b ↦ absurd (omega (heq_x, b, hp1)) ]
+                            | inr hp2 ↦
+                                let k = p - split in
+                                let hk : k < rem = omega (bad, hp2, known.rem.is) in
+                                let heq_x : k ≡ col_x =
+                                    hgeom.4 k hk ∙ ap (torus_fwd size radius x) omega ∙ hfwd in
+                                elim hgap [ inl (a, _) ↦ absurd (omega (heq_x, a, hk)) | inr b ↦ absurd (omega (heq_x, b, hk, hgeom.2)) ]
+                            ]
+                        ] in
+                    grind (hk2, hk1, hprev_orig, hpx_ge)
+                ]
+            ]
+        ]
+    )
+
+-- ============================================================================
+-- Kernel 3: find_void_opt (cached row-summary reduction == flat find_void_base)
+-- ============================================================================
+
+pub find_void_opt-loop_sy-preserved {𝓁} : find_void_opt-loop_sy-preserved-goal {𝓁}
+find_void_opt-loop_sy-preserved known =
+    let size = known.args.size in
+    let score = known.args.score.now in
+    let pat = known.args.pattern.now in
+    let sy = known.loop_sy.sy in
+    let rs0 = known.loop_sy.row_min_score in
+    let ri0 = known.loop_sy.row_min_idx in
+    let rd0 = known.loop_sy.row_dirty in
+    let rs1 = known.if-row_dirty-ne0.row_min_score in
+    let ri1 = known.if-row_dirty-ne0.row_min_idx in
+    let rd1 = known.if-row_dirty-ne0.row_dirty in
+    let row_spec = find_void_range score pat (sy * size) size (pos_inf32, pos 0 -ℤ pos 1) in
+    let hrow_cur : (get_or rd1 sy 1 ≡ 0)
+                   × ((lane_f32 rs1 sy, get_or ri1 sy (pos 0 -ℤ pos 1)) ≡ row_spec) =
+        elim known.if-row_dirty-ne0.branch [
+          inl w ↦
+            ( grind (elements, lengths, w.row_dirty-is, known.loop_sy.invariant.3, known.requires)
+            , grind (elements, lengths, w.row_min_score-is, w.row_min_idx-is, w.find_void_row_scan-rv.ensures,
+                     known.loop_sy.invariant.1, known.loop_sy.invariant.2, known.requires)
+            )
+        | inr w ↦
+            let hd0 : get_or rd0 sy 1 ≡ 0 =
+                let hlt : sy < length rd0 = omega (known.loop_sy-test.is, known.loop_sy.invariant.3, known.requires) in
+                let hge = get_elem?-eq-get_or rd0 1 hlt in
+                grind (hge, known.element-row_dirty.is, w.if-row_dirty-ne0.is) in
+            let hc = known.loop_sy.invariant.5 sy omega known.loop_sy-test.is hd0 in
+            ( ap (λ xs. get_or xs sy 1) w.row_dirty-is ∙ hd0
+            , grind (w.row_min_score-is, w.row_min_idx-is, hc)
+            )
+        ] in
+    let hv : known.element-row_min_score.value ≡ lane_f32 rs1 sy =
+        elem_lane_f32 rs1 sy sy known.element-row_min_score.value refl known.element-row_min_score.is in
+    let hbest_nn : NotNanF known.loop_sy.best_val =
+        let h1 : NotNanF (find_void_range score pat 0 (sy * size) (pos_inf32, pos 0 -ℤ pos 1)).0 =
+            find_void_range_notnan score pat 0 (sy * size) (pos_inf32, pos 0 -ℤ pos 1) tt in
+        grind_qf only (known.loop_sy.invariant.6, h1) in
+    let hmerge_eq : (known.if-v-best_val.best_val, known.if-v-best_val.best_idx)
+                    ≡ void_merge (known.loop_sy.best_val, known.loop_sy.best_idx) row_spec =
+        elim known.if-v-best_val.branch [
+          inl w ↦
+            let hi : w.element-row_min_idx.value ≡ get_or ri1 sy (pos 0 -ℤ pos 1) =
+                let hlt : sy < length ri1 = omega (known.loop_sy-test.is, known.if-row_dirty-ne0.row_min_idx-keeps_length, known.loop_sy.invariant.2, known.requires) in
+                let hge = get_elem?-eq-get_or ri1 (pos 0 -ℤ pos 1) hlt in
+                grind (hge, w.element-row_min_idx.is) in
+            grind_qf only (hv, hi, hrow_cur.1, w.if-v-best_val.is, w.best_val-is, w.best_idx-is)
+        | inr w ↦
+            grind_qf only (hv, hrow_cur.1, w.if-v-best_val.is, w.best_val-is, w.best_idx-is)
+        ] in
+    let htotal : (known.if-v-best_val.best_val, known.if-v-best_val.best_idx)
+                 ≡ find_void_range score pat 0 (known.sy.result * size) (pos_inf32, pos 0 -ℤ pos 1) =
+        let h1 = void_merge_range_eq score pat (sy * size) size (known.loop_sy.best_val, known.loop_sy.best_idx) hbest_nn in
+        let h2 = ap (find_void_range score pat (sy * size) size) known.loop_sy.invariant.6 in
+        let h3 = sym (find_void_range_append score pat 0 (sy * size) size (pos_inf32, pos 0 -ℤ pos 1)) in
+        let h4 : 0 + sy * size ≡ sy * size = omega in
+        let h5 : sy * size + size ≡ known.sy.result * size = grind only known.sy.is in
+        hmerge_eq ∙ h1 ∙ h2 ∙ ap (λ s. find_void_range score pat s size (find_void_range score pat 0 (sy * size) (pos_inf32, pos 0 -ℤ pos 1))) (sym h4)
+        ∙ h3 ∙ ap (λ n. find_void_range score pat 0 n (pos_inf32, pos 0 -ℤ pos 1)) h5 in
+    ( omega
+    , elim known.if-row_dirty-ne0.branch [
+        inl w ↦ grind (lengths, w.row_min_score-is, known.loop_sy.invariant.1, known.requires)
+      | inr w ↦ ap length w.row_min_score-is ∙ known.loop_sy.invariant.1
+      ]
+    , elim known.if-row_dirty-ne0.branch [
+        inl w ↦ grind (lengths, w.row_min_idx-is, known.loop_sy.invariant.2, known.requires)
+      | inr w ↦ ap length w.row_min_idx-is ∙ known.loop_sy.invariant.2
+      ]
+    , elim known.if-row_dirty-ne0.branch [
+        inl w ↦ grind (lengths, w.row_dirty-is, known.loop_sy.invariant.3, known.requires)
+      | inr w ↦ ap length w.row_dirty-is ∙ known.loop_sy.invariant.3
+      ]
+    , λ r hr.
+        let split : (r < sy) ⊎ (r ≡ sy) = omega (hr, known.sy.is) in
+        elim split [
+          inl prev ↦
+            elim known.if-row_dirty-ne0.branch [
+              inl w ↦
+                let hc = known.loop_sy.invariant.4 r prev in
+                grind (elements, lengths, w.row_min_score-is, w.row_min_idx-is, w.row_dirty-is,
+                       hc, known.loop_sy.invariant.1, known.loop_sy.invariant.2, known.loop_sy.invariant.3, known.requires)
+            | inr w ↦
+                let hc = known.loop_sy.invariant.4 r prev in
+                grind (w.row_min_score-is, w.row_min_idx-is, w.row_dirty-is, hc)
+            ]
+        | inr cur ↦ grind (cur, hrow_cur)
+        ]
+    , λ r hge hlt hd.
+        elim known.if-row_dirty-ne0.branch [
+          inl w ↦
+            let hd0 : get_or rd0 r 1 ≡ 0 =
+                grind (elements, lengths, w.row_dirty-is, hd, hge, known.sy.is, known.loop_sy.invariant.3, known.requires) in
+            let hc = known.loop_sy.invariant.5 r (omega (hge, known.sy.is)) hlt hd0 in
+            grind (elements, lengths, w.row_min_score-is, w.row_min_idx-is, hc, hge, known.sy.is,
+                   known.loop_sy.invariant.1, known.loop_sy.invariant.2, known.requires)
+        | inr w ↦
+            let hd0 : get_or rd0 r 1 ≡ 0 = sym (ap (λ xs. get_or xs r 1) w.row_dirty-is) ∙ hd in
+            let hc = known.loop_sy.invariant.5 r (omega (hge, known.sy.is)) hlt hd0 in
+            grind (w.row_min_score-is, w.row_min_idx-is, hc)
+        ]
+    , htotal
+    )

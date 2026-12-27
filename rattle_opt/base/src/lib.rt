@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline Rattle kernels (`three_gpu_pathtracer_base`) for `BlueNoiseSamples`:
+//! - `torus_wrap_mod`: exact Euclidean modular wrapping for all `radius` (including `radius >= size`)
+//! - `update_score_base`: upstream column-major (`px` outer, `py` inner) toroidal Gaussian splat (Regime B)
+//! - `find_void_base`: upstream flat `0..size*size` leftmost-minimum void search (Regime B)
+
+use dsp_core::{add32, mul32};
+
+ghost { from RattleIeee.Float use canonicalize };
+ghost { from RattleIntegers.Integer use modulo, pos, ◌≤ℤ◌ };
+ghost { from Rattle.dsp_core.specs.Lanes use lane_f32 };
+
+/// Exact Euclidean modular wrap into `[0, size)`, valid even when `|coord| >= size`.
+#[inline(never)]
+pub fn torus_wrap_mod(coord: i32, size: usize) -> usize
+    requires {
+        (1 ≤ size) × (size ≤ 4096)
+        × (pos 0 -ℤ pos 32768 ≤ℤ coord) × (coord ≤ℤ pos 32767)
+    }
+    ensures bound { result < size }
+    ensures mod_eq { result ≡ modulo coord size }
+{
+    let s = size as i32;
+    let r = coord % s;
+    if r < 0 {
+        (r + s) as usize
+    } else {
+        r as usize
+    }
+}
+
+/// Upstream column-major (`px` outer, `py` inner) toroidal 2D Gaussian splat when `2*radius + 1 <= size`.
+#[inline(never)]
+pub fn update_score_base(
+    score: &mut [f32],
+    lut: &[f32],
+    size: usize,
+    radius: usize,
+    x: usize,
+    y: usize,
+    mult: f32,
+)
+    requires {
+        (1 ≤ size) × (size ≤ 4096)
+        × (2 * radius + 1 ≤ size)
+        × (x < size) × (y < size)
+        × (size * size ≤ length score.old)
+        × ((2 * radius + 1) * (2 * radius + 1) ≤ length lut.now)
+    }
+    ensures len { length score.new ≡ length score.old }
+    ensures cells {
+        (idx : ℕ) → idx < length score.old
+        → canonicalize (lane_f32 score.new idx)
+            ≡ canonicalize (specs.torus_splat_cell score.old lut.now size radius x y mult idx)
+    }
+{
+    let lw = 2 * radius + 1;
+    let mut px: usize = 0;
+    'loop_px: while px < lw {
+        let sx = (x + size + px - radius) % size;
+        let mut py: usize = 0;
+        'loop_py: while py < lw {
+            let sy = (y + size + py - radius) % size;
+            let sidx = sy * size + sx;
+            let lidx = py * lw + px;
+            score[sidx] = add32(score[sidx], mul32(mult, lut[lidx]));
+            py += 1;
+        }
+        px += 1;
+    }
+}
+
+/// Upstream flat `0..size*size` scan for the leftmost void cell (`pattern[i] == 0`) with minimum score.
+#[inline(never)]
+pub fn find_void_base(score: &[f32], pattern: &[u8], size: usize) -> i32
+    requires {
+        (1 ≤ size) × (size ≤ 4096)
+        × (size * size ≤ length score.now)
+        × (size * size ≤ length pattern.now)
+    }
+    ensures {
+        result ≡ (specs.find_void_range score.now pattern.now 0 (size * size) (specs.pos_inf32, pos 0 -ℤ pos 1)).1
+    }
+{
+    let n = size * size;
+    let mut best_val: f32 = f32::INFINITY;
+    let mut best_idx: i32 = -1;
+    let mut i: usize = 0;
+    'loop_i: while i < n {
+        if pattern[i] == 0 {
+            let s = score[i];
+            if s < best_val {
+                best_val = s;
+                best_idx = i as i32;
+            }
+        }
+        i += 1;
+    }
+    best_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_base_smoke()
+        panics_only_if { ⊤ }
+    {
+        assert!(torus_wrap_mod(-7, 4) == 1);
+        assert!(torus_wrap_mod(-1, 6) == 5);
+        assert!(torus_wrap_mod(0, 6) == 0);
+        assert!(torus_wrap_mod(13, 6) == 1);
+
+        let mut score = [0.0f32; 16];
+        let lut = [
+            0.25f32, 0.5, 0.25,
+            0.5,     1.0, 0.5,
+            0.25,    0.5, 0.25,
+        ];
+        update_score_base(&mut score, &lut, 4, 1, 0, 0, 1.0);
+        assert!(score[0] == 1.0);
+        assert!(score[1] == 0.5);
+        assert!(score[3] == 0.5);
+        assert!(score[15] == 0.25);
+
+        let pat = [1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(find_void_base(&score, &pat, 4) == 2);
+    }
+}

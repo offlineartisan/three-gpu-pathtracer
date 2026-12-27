@@ -1,0 +1,151 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.dsp_core.specs.Lanes use lane_f32
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+from Rattle.three_gpu_pathtracer_base.crate.needs use
+    update_score_base-in_bounds-lut-goal, update_score_base-loop_py-preserved-goal
+from Rattle.three_gpu_pathtracer_base.specs use torus_fwd, torus_inv, torus_splat_cell
+from Rattle.three_gpu_pathtracer_base.specs.Lemmas.TorusLemmas use
+    div_mul_add_mod, idx_div_lt, mul_add_div, mul_add_mod, torus_fwd_inv, torus_fwd_lt,
+    torus_inv_fwd
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use binary32, canonical_nan, canonicalize
+from native.Bool use eqb, ltb
+from native.List use elements, get_or, length, lengths, set
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, elements, lengths, canon)
+
+pub update_score_base-in_bounds-lut {𝓁} : update_score_base-in_bounds-lut-goal {𝓁}
+update_score_base-in_bounds-lut known =
+    let h = idx2d_lt known.loop_px.px known.loop_py.py known.lw.result known.lw.result omega omega in
+    grind (h, known.lidx.is, known.lw.is, known.requires)
+
+pub update_score_base-loop_py-preserved {𝓁} : update_score_base-loop_py-preserved-goal {𝓁}
+update_score_base-loop_py-preserved known =
+    let size = known.args.size in
+    let radius = known.args.radius in
+    let lw = known.lw.result in
+    let x = known.args.x in
+    let y = known.args.y in
+    let mult = known.args.mult in
+    let orig = known.args.score.old in
+    let cur = known.loop_py.score in
+    let lut = known.args.lut.now in
+    let px = known.loop_px.px in
+    let py = known.loop_py.py in
+    let sx = known.sx.result in
+    let sy = known.sy.result in
+    let sidx = known.sidx.result in
+    let lidx = known.lidx.result in
+    let hsx : sx < size =
+        let t = torus_fwd_lt size radius x px omega in
+        omega (t, known.sx.is) in
+    let hsy : sy < size =
+        let t = torus_fwd_lt size radius y py omega in
+        omega (t, known.sy.is) in
+    let hsidx_lt : sidx < size * size =
+        let t = idx2d_lt sx sy size size hsx hsy in
+        omega (t, known.sidx.is) in
+    let hmod : sidx % size ≡ sx = ap (λ t. t % size) known.sidx.is ∙ mul_add_mod sy sx size hsx in
+    let hdiv : sidx / size ≡ sy = ap (λ t. t / size) known.sidx.is ∙ mul_add_div sy sx size hsx in
+    let hpx_inv : torus_inv size radius x sx ≡ px =
+        ap (torus_inv size radius x) known.sx.is
+        ∙ torus_inv_fwd size radius x px omega omega omega in
+    let hpy_inv : torus_inv size radius y sy ≡ py =
+        ap (torus_inv size radius y) known.sy.is
+        ∙ torus_inv_fwd size radius y py omega omega omega in
+    let other_case : (idx : ℕ) → idx < length orig → (idx < sidx) ⊎ (sidx < idx)
+        → canonicalize (lane_f32 (set cur sidx known.add32-score.result) idx)
+          ≡ canonicalize (
+              let px_c = torus_inv size radius x (idx % size) in
+              let py_c = torus_inv size radius y (idx / size) in
+              cond (ltb idx (size * size)
+                    && ((ltb px_c px && ltb py_c lw)
+                        || (eqb px_c px && ltb py_c known.py.result)))
+                (torus_splat_cell orig lut size radius x y mult idx)
+                (lane_f32 orig idx)
+            ) =
+        λ idx hidx hne_ord.
+            let hne : idx ≡ sidx → ⊥ = λ e. elim hne_ord [ inl a ↦ omega | inr b ↦ omega ] in
+            let hset : lane_f32 (set cur sidx known.add32-score.result) idx ≡ lane_f32 cur idx =
+                elim hne_ord [
+                  inl a ↦ grind (elements, lengths, known.loop_py.invariant.1, hsidx_lt, a)
+                | inr b ↦ grind (elements, lengths, known.loop_py.invariant.1, hsidx_lt, b)
+                ] in
+            let hcur = known.loop_py.invariant.2 idx hidx in
+            let hcond :
+                (ltb idx (size * size)
+                 && ((ltb (torus_inv size radius x (idx % size)) px && ltb (torus_inv size radius y (idx / size)) lw)
+                     || (eqb (torus_inv size radius x (idx % size)) px && ltb (torus_inv size radius y (idx / size)) known.py.result)))
+                ≡ (ltb idx (size * size)
+                   && ((ltb (torus_inv size radius x (idx % size)) px && ltb (torus_inv size radius y (idx / size)) lw)
+                       || (eqb (torus_inv size radius x (idx % size)) px && ltb (torus_inv size radius y (idx / size)) py))) =
+                let csz : (idx < size * size) ⊎ (size * size ≤ idx) = omega in
+                elim csz [
+                  inr hge ↦ grind
+                | inl hin ↦
+                    let cx : (torus_inv size radius x (idx % size) ≡ px) ⊎ (torus_inv size radius x (idx % size) ≢ px) =
+                        let t : (torus_inv size radius x (idx % size) < px) ⊎ (torus_inv size radius x (idx % size) ≡ px) ⊎ (px < torus_inv size radius x (idx % size)) = omega in
+                        elim t [ inl a ↦ inr (λ e. omega) | inr (inl e) ↦ inl e | inr (inr b) ↦ inr (λ e. omega) ] in
+                    elim cx [
+                      inr hnx ↦ grind
+                    | inl heqx ↦
+                        let cy : (torus_inv size radius y (idx / size) ≡ py) ⊎ (torus_inv size radius y (idx / size) ≢ py) =
+                            let t : (torus_inv size radius y (idx / size) < py) ⊎ (torus_inv size radius y (idx / size) ≡ py) ⊎ (py < torus_inv size radius y (idx / size)) = omega in
+                            elim t [ inl a ↦ inr (λ e. omega) | inr (inl e) ↦ inl e | inr (inr b) ↦ inr (λ e. omega) ] in
+                        elim cy [
+                          inr hny ↦ grind (known.py.is)
+                        | inl heqy ↦
+                            let hx_eq : idx % size ≡ sx =
+                                sym (torus_fwd_inv size radius x (idx % size) omega omega grind)
+                                ∙ ap (torus_fwd size radius x) heqx
+                                ∙ sym known.sx.is in
+                            let hy_eq : idx / size ≡ sy =
+                                sym (torus_fwd_inv size radius y (idx / size) omega omega (idx_div_lt idx size omega hin))
+                                ∙ ap (torus_fwd size radius y) heqy
+                                ∙ sym known.sy.is in
+                            let hidx_eq : idx ≡ sidx =
+                                sym (div_mul_add_mod idx size omega)
+                                ∙ ap (λ t. t * size + idx % size) hy_eq
+                                ∙ ap (λ t. sy * size + t) hx_eq
+                                ∙ sym known.sidx.is in
+                            absurd (hne hidx_eq)
+                        ]
+                    ]
+                ] in
+            grind (hset, hcur, hcond) in
+    ( omega
+    , grind (lengths, known.loop_py.invariant.1)
+    , λ idx hidx.
+        let split : (idx < sidx) ⊎ (idx ≡ sidx) ⊎ (sidx < idx) = omega in
+        elim split [
+          inl hlt ↦ other_case idx hidx (inl hlt)
+        | inr (inl heq) ↦
+            let hset : lane_f32 (set cur sidx known.add32-score.result) idx ≡ known.add32-score.result =
+                grind (elements, lengths, known.loop_py.invariant.1, hsidx_lt, heq) in
+            let hprev : canonicalize (lane_f32 cur sidx) ≡ canonicalize (lane_f32 orig sidx) =
+                let h0 = known.loop_py.invariant.2 sidx (omega (hsidx_lt, known.requires)) in
+                grind (h0, hmod, hdiv, hpx_inv, hpy_inv) in
+            let hel_s : known.element-score.value ≡ lane_f32 cur sidx =
+                elem_lane_f32 cur sidx sidx known.element-score.value refl known.element-score.is in
+            let hel_l : known.element-lut.value ≡ lane_f32 lut lidx =
+                elem_lane_f32 lut lidx lidx known.element-lut.value refl known.element-lut.is in
+            let hval : canonicalize known.add32-score.result
+                       ≡ add binary32 (lane_f32 orig sidx) (mul binary32 mult (lane_f32 lut (py * lw + px))) =
+                grind (canon, known.add32-score.ensures, known.mul32.ensures, hel_s, hel_l, hprev, known.lidx.is) in
+            let hsplat : canonicalize (torus_splat_cell orig lut size radius x y mult sidx)
+                         ≡ add binary32 (lane_f32 orig sidx) (mul binary32 mult (lane_f32 lut (py * lw + px))) =
+                grind (canon, hsidx_lt, hmod, hdiv, hpx_inv, hpy_inv, known.lw.is, known.loop_px-test.is, known.loop_py-test.is) in
+            grind (canon, hset, heq, hval, hsplat, hsidx_lt, hmod, hdiv, hpx_inv, hpy_inv, known.py.is, known.loop_py-test.is)
+        | inr (inr hgt) ↦ other_case idx hidx (inr hgt)
+        ]
+    )

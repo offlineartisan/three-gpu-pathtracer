@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌-◌, ◌≤◌
+from Rattle.three_gpu_pathtracer_bridge.crate.given use rattle_find_void_opt-given
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub rattle_find_void_opt {𝓁} : rattle_find_void_opt-given {𝓁, _}
+rattle_find_void_opt = record {
+  loop_init = λ now.
+    (now.i ≤ now.args.size)
+    × (length now.row_dirty.old ≡ length now.args.row_dirty.old)
+    × ((r : ℕ) → r < now.i → get_or now.row_dirty.old r 1 ≡ 1);
+  loop_init-measure = λ now. now.args.size - now.i;
+}

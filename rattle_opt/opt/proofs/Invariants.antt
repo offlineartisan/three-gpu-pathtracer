@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lanes use lane_f32
+from Rattle.three_gpu_pathtracer_base.specs use
+    find_void_range, pos_inf32, torus_fwd, torus_inv, torus_splat_cell
+from Rattle.three_gpu_pathtracer_opt.crate.given use
+    find_void_opt-given, find_void_row_scan-given, splat_segment_f32x8-given,
+    update_score_opt-given
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use binary32, canonicalize
+from RattleIntegers.Integer use pos, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use cond, ◌&&◌
+from std.Path use ◌≡◌
+
+abbrev pub splat_segment_f32x8 {𝓁} : splat_segment_f32x8-given {𝓁, _}
+splat_segment_f32x8 = record {
+  loop_v = λ now.
+    let s_base = now.args.s_base in
+    let l_base = now.args.l_base in
+    let len = now.args.len in
+    let mult = now.args.mult in
+    let orig = now.args.score.old in
+    let cur = now.score.old in
+    let lut = now.args.lut.now in
+    (now.lx ≤ len)
+    × (length cur ≡ length orig)
+    × ((idx : ℕ) → idx < s_base → lane_f32 cur idx ≡ lane_f32 orig idx)
+    × ((idx : ℕ) → s_base + now.lx ≤ idx → lane_f32 cur idx ≡ lane_f32 orig idx)
+    × ((k : ℕ) → k < now.lx
+       → canonicalize (lane_f32 cur (s_base + k))
+         ≡ add binary32 (lane_f32 orig (s_base + k)) (mul binary32 mult (lane_f32 lut (l_base + k))));
+  loop_v-measure = λ now. now.args.len - now.lx;
+  loop_tail = λ now.
+    let s_base = now.args.s_base in
+    let l_base = now.args.l_base in
+    let len = now.args.len in
+    let mult = now.args.mult in
+    let orig = now.args.score.old in
+    let cur = now.score.old in
+    let lut = now.args.lut.now in
+    (now.lx ≤ len)
+    × (length cur ≡ length orig)
+    × ((idx : ℕ) → idx < s_base → lane_f32 cur idx ≡ lane_f32 orig idx)
+    × ((idx : ℕ) → s_base + now.lx ≤ idx → lane_f32 cur idx ≡ lane_f32 orig idx)
+    × ((k : ℕ) → k < now.lx
+       → canonicalize (lane_f32 cur (s_base + k))
+         ≡ add binary32 (lane_f32 orig (s_base + k)) (mul binary32 mult (lane_f32 lut (l_base + k))));
+  loop_tail-measure = λ now. now.args.len - now.lx;
+}
+
+abbrev pub update_score_opt {𝓁} : update_score_opt-given {𝓁, _}
+update_score_opt = record {
+  loop_ly = λ now.
+    let size = now.args.size in
+    let radius = now.args.radius in
+    let lw = now.lw in
+    let x = now.args.x in
+    let y = now.args.y in
+    let mult = now.args.mult in
+    let orig = now.args.score.old in
+    let cur = now.score.old in
+    let lut = now.args.lut.now in
+    (now.ly ≤ lw)
+    × (now.sy < size)
+    × (now.sy ≡ torus_fwd size radius y now.ly)
+    × (length cur ≡ length orig)
+    × ((idx : ℕ) → idx < length orig
+       → canonicalize (lane_f32 cur idx)
+         ≡ canonicalize (
+             cond (ltb idx (size * size)
+                   && ltb (torus_inv size radius x (idx % size)) lw
+                   && ltb (torus_inv size radius y (idx / size)) now.ly)
+               (torus_splat_cell orig lut size radius x y mult idx)
+               (lane_f32 orig idx)
+           ));
+  loop_ly-measure = λ now. now.lw - now.ly;
+}
+
+abbrev pub find_void_row_scan {𝓁} : find_void_row_scan-given {𝓁, _}
+find_void_row_scan = record {
+  loop_lx = λ now.
+    (now.lx ≤ now.args.size)
+    × (find_void_range now.args.score.now now.args.pattern.now
+         (now.args.row_base + now.lx) (now.args.size - now.lx) (now.best_val, now.best_idx)
+       ≡ find_void_range now.args.score.now now.args.pattern.now
+           now.args.row_base now.args.size (pos_inf32, pos 0 -ℤ pos 1));
+  loop_lx-measure = λ now. now.args.size - now.lx;
+}
+
+abbrev pub find_void_opt {𝓁} : find_void_opt-given {𝓁, _}
+find_void_opt = record {
+  loop_sy = λ now.
+    let size = now.args.size in
+    let score = now.args.score.now in
+    let pat = now.args.pattern.now in
+    (now.sy ≤ size)
+    × (length now.row_min_score.old ≡ length now.args.row_min_score.old)
+    × (length now.row_min_idx.old ≡ length now.args.row_min_idx.old)
+    × (length now.row_dirty.old ≡ length now.args.row_dirty.old)
+    × ((r : ℕ) → r < now.sy
+       → (get_or now.row_dirty.old r 1 ≡ 0)
+         × ((lane_f32 now.row_min_score.old r, get_or now.row_min_idx.old r (pos 0 -ℤ pos 1))
+            ≡ find_void_range score pat (r * size) size (pos_inf32, pos 0 -ℤ pos 1)))
+    × ((r : ℕ) → now.sy ≤ r → r < size → get_or now.row_dirty.old r 1 ≡ 0
+       → (lane_f32 now.row_min_score.old r, get_or now.row_min_idx.old r (pos 0 -ℤ pos 1))
+         ≡ find_void_range score pat (r * size) size (pos_inf32, pos 0 -ℤ pos 1))
+    × ((now.best_val, now.best_idx)
+       ≡ find_void_range score pat 0 (now.sy * size) (pos_inf32, pos 0 -ℤ pos 1));
+  loop_sy-measure = λ now. now.args.size - now.sy;
+}

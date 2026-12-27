@@ -1,0 +1,266 @@
+-- SPDX-License-Identifier: MIT
+-- Exact IEEE-754 row-merge reduction, monotonic row-cache invariance, and wrapped
+-- 2-segment X-split lemmas for `three_gpu_pathtracer_opt` (0 axioms).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.three_gpu_pathtracer_base.specs use
+    find_void_range, lane_f32, pos_inf32, torus_fwd, void_step
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, fin, inf, nan
+from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb
+from native.List use get_or
+from reals.Rational.Rat use ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use total
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use ⊤
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Merging two leftmost-minimum void results with strict `<`.
+abbrev pub void_merge : (Float × ℤ) → (Float × ℤ) → (Float × ℤ)
+void_merge a b = cond (lt b.0 a.0) b a
+
+-- Non-NaN predicate on `Float`.
+abbrev pub NotNanF : Float → Type 0
+NotNanF (fin _ _ _) = ⊤
+NotNanF (inf _) = ⊤
+NotNanF (nan _ _ _) = ⊥
+
+pub lt_irrefl_inf : (a : Float) → lt pos_inf32 a ≡ false
+lt_irrefl_inf a = grind
+
+pub lt_implies_notnan_l : (a b : Float) → lt a b ≡ true → NotNanF a
+lt_implies_notnan_l (fin _ _ _) _ _ = tt
+lt_implies_notnan_l (inf _) _ _ = tt
+lt_implies_notnan_l (nan _ _ _) _ h = absurd (grind_qf only h)
+
+-- Transitivity of IEEE-754 `<` over all `Float` values (finite, ±inf, NaN).
+pub lt_trans_f : (a b c : Float) → lt a b ≡ true → lt b c ≡ true → lt a c ≡ true
+lt_trans_f (fin sa ma ea) (fin sb mb eb) (fin sc mc ec) h1 h2 =
+    let t1 : T (lt (fin sa ma ea) (fin sb mb eb)) = grind_qf only h1 in
+    let t2 : T (lt (fin sb mb eb) (fin sc mc ec)) = grind_qf only h2 in
+    let q1 : val (fin sa ma ea) <ℚ val (fin sb mb eb) = (lt_iff (fin sa ma ea) (fin sb mb eb) tt tt).0 t1 in
+    let q2 : val (fin sb mb eb) <ℚ val (fin sc mc ec) = (lt_iff (fin sb mb eb) (fin sc mc ec) tt tt).0 t2 in
+    let q3 : val (fin sa ma ea) <ℚ val (fin sc mc ec) = lin (q1 & q2) (reify atom) unfold follows in tt in
+    let t3 : T (lt (fin sa ma ea) (fin sc mc ec)) = (lt_iff (fin sa ma ea) (fin sc mc ec) tt tt).1 q3 in
+    grind_qf only t3
+lt_trans_f (fin _ _ _) (fin _ _ _) (inf _) h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (fin _ _ _) (fin _ _ _) (nan _ _ _) h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (fin _ _ _) (inf _) _ h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (fin _ _ _) (nan _ _ _) _ h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (inf _) (fin _ _ _) (fin _ _ _) h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (inf _) (fin _ _ _) (inf _) h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (inf _) (fin _ _ _) (nan _ _ _) h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (inf _) (inf _) _ h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (inf _) (nan _ _ _) _ h1 h2 = grind_qf only (h1, h2)
+lt_trans_f (nan _ _ _) _ _ h1 h2 = grind_qf only (h1, h2)
+
+-- Transitivity of `¬ (x < y)` when `b` and `c` are not NaN:
+-- `lt s b == false` and `lt b a == false` implies `lt s a == false`.
+pub lt_false_trans_f :
+    (s b a : Float) → NotNanF b → NotNanF a
+    → lt s b ≡ false → lt b a ≡ false → lt s a ≡ false
+lt_false_trans_f (fin ss ms es) (fin sb mb eb) (fin sa ma ea) _ _ h1 h2 =
+    let c : (lt (fin ss ms es) (fin sa ma ea) ≡ true) ⊎ (lt (fin ss ms es) (fin sa ma ea) ≡ false) = grind_qf in
+    elim c [
+      inr hf ↦ hf
+    | inl ht ↦
+        let t_sa : T (lt (fin ss ms es) (fin sa ma ea)) = grind_qf only ht in
+        let q_sa : val (fin ss ms es) <ℚ val (fin sa ma ea) =
+            (lt_iff (fin ss ms es) (fin sa ma ea) tt tt).0 t_sa in
+        let t_bs : T (le (fin sb mb eb) (fin ss ms es)) = grind_qf only h1 in
+        let t_ab : T (le (fin sa ma ea) (fin sb mb eb)) = grind_qf only h2 in
+        let le_bs : val (fin sb mb eb) ≤ℚ val (fin ss ms es) =
+            (le_iff (fin sb mb eb) (fin ss ms es) tt tt).0 t_bs in
+        let le_ab : val (fin sa ma ea) ≤ℚ val (fin sb mb eb) =
+            (le_iff (fin sa ma ea) (fin sb mb eb) tt tt).0 t_ab in
+        absurd (lin (q_sa & le_bs & le_ab) (reify atom) unfold follows in tt)
+    ]
+lt_false_trans_f (fin _ _ _) (fin _ _ _) (inf _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (fin _ _ _) (inf _) (fin _ _ _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (fin _ _ _) (inf _) (inf _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (inf _) (fin _ _ _) (fin _ _ _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (inf _) (fin _ _ _) (inf _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (inf _) (inf _) (fin _ _ _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (inf _) (inf _) (inf _) _ _ h1 h2 = grind_qf only (h1, h2)
+lt_false_trans_f (nan _ _ _) _ _ _ _ _ _ = refl
+lt_false_trans_f _ (nan _ _ _) _ hb _ _ _ = absurd hb
+lt_false_trans_f _ _ (nan _ _ _) _ ha _ _ = absurd ha
+
+-- Commutation of `void_merge` with `void_step` for any non-NaN accumulators `acc.0` and `b.0`.
+pub void_merge_step_comm :
+    (acc b : Float × ℤ) (s : Float) (p idx : ℕ)
+    → NotNanF acc.0 → NotNanF b.0
+    → void_merge acc (void_step b s p idx) ≡ void_step (void_merge acc b) s p idx
+void_merge_step_comm acc b s p idx ha hb =
+    let cp : (eqb p 0 ≡ true) ⊎ (eqb p 0 ≡ false) = grind_qf in
+    elim cp [
+      inr hp ↦ grind_qf only hp
+    | inl hp ↦
+        let c1 : (lt s b.0 ≡ true) ⊎ (lt s b.0 ≡ false) = grind_qf in
+        let c2 : (lt b.0 acc.0 ≡ true) ⊎ (lt b.0 acc.0 ≡ false) = grind_qf in
+        elim c1 [
+          inl hsb ↦ elim c2 [
+            inl hba ↦
+              let hsa = lt_trans_f s b.0 acc.0 hsb hba in
+              grind_qf only (hp, hsb, hba, hsa)
+          | inr hba ↦
+              grind_qf only (hp, hsb, hba)
+          ]
+        | inr hsb ↦ elim c2 [
+            inl hba ↦
+              grind_qf only (hp, hsb, hba)
+          | inr hba ↦
+              let hsa = lt_false_trans_f s b.0 acc.0 hb ha hsb hba in
+              grind_qf only (hp, hsb, hba, hsa)
+          ]
+        ]
+    ]
+
+-- Exact row-decomposition theorem: merging `acc` (non-NaN) with a standalone row scan starting from `b` (non-NaN)
+-- is 100% identical to scanning that row starting from `void_merge acc b`.
+pub void_merge_range_gen :
+    (score : List Float) (pat : List ℕ) (start count : ℕ) (acc b : Float × ℤ)
+    → NotNanF acc.0 → NotNanF b.0
+    → void_merge acc (find_void_range score pat start count b)
+      ≡ find_void_range score pat start count (void_merge acc b)
+void_merge_range_gen _ _ _ zero _ _ _ _ = refl
+void_merge_range_gen score pat start (suc rem) acc b ha hb =
+    let s = lane_f32 score start in
+    let p = get_or pat start 1 in
+    let hb_next : NotNanF (void_step b s p start).0 =
+        let c : (eqb p 0 && lt s b.0 ≡ true) ⊎ (eqb p 0 && lt s b.0 ≡ false) = grind_qf in
+        elim c [
+          inl ht ↦
+            let hlt : lt s b.0 ≡ true = grind_qf only ht in
+            let hnn = lt_implies_notnan_l s b.0 hlt in
+            grind_qf only (ht, hnn)
+        | inr hf ↦ grind_qf only (hf, hb)
+        ] in
+    let ih = void_merge_range_gen score pat (suc start) rem acc (void_step b s p start) ha hb_next in
+    let hcomm = void_merge_step_comm acc b s p start ha hb in
+    ih ∙ ap (find_void_range score pat (suc start) rem) hcomm
+
+pub void_merge_range_eq :
+    (score : List Float) (pat : List ℕ) (start count : ℕ) (acc : Float × ℤ)
+    → NotNanF acc.0
+    → void_merge acc (find_void_range score pat start count (pos_inf32, pos 0 -ℤ pos 1))
+      ≡ find_void_range score pat start count acc
+void_merge_range_eq score pat start count acc ha =
+    let hinf : NotNanF pos_inf32 = tt in
+    let h1 = void_merge_range_gen score pat start count acc (pos_inf32, pos 0 -ℤ pos 1) ha hinf in
+    let h2 : void_merge acc (pos_inf32, pos 0 -ℤ pos 1) ≡ acc =
+        grind_qf only (lt_irrefl_inf acc.0) in
+    h1 ∙ ap (find_void_range score pat start count) h2
+
+-- `find_void_range` preserves `NotNanF`.
+pub find_void_range_notnan :
+    (score : List Float) (pat : List ℕ) (start count : ℕ) (init : Float × ℤ)
+    → NotNanF init.0
+    → NotNanF (find_void_range score pat start count init).0
+find_void_range_notnan _ _ _ zero init h = h
+find_void_range_notnan score pat start (suc rem) init h =
+    let s = lane_f32 score start in
+    let p = get_or pat start 1 in
+    let hn : NotNanF (void_step init s p start).0 =
+        let c : (eqb p 0 && lt s init.0 ≡ true) ⊎ (eqb p 0 && lt s init.0 ≡ false) = grind_qf in
+        elim c [
+          inl ht ↦
+            let hlt : lt s init.0 ≡ true = grind_qf only ht in
+            let hnn = lt_implies_notnan_l s init.0 hlt in
+            grind_qf only (ht, hnn)
+        | inr hf ↦ grind_qf only (hf, h)
+        ] in
+    find_void_range_notnan score pat (suc start) rem (void_step init s p start) hn
+
+-- Monotonic row-cache preservation theorem (exact IEEE-754 order):
+-- If every cell in `[start, start + count)` only increased (`∀ r, lt new[i] r → lt old[i] r`)
+-- AND `init.0` already beats-or-ties every void cell in `s_old`, then `find_void_range` over `s_new`
+-- starting from `init` cannot strictly improve past `init`.
+pub void_range_step_monotone :
+    (s_old s_new : List Float) (pat : List ℕ) (start count : ℕ) (init : Float × ℤ)
+    → ((i : ℕ) → start ≤ i → i < start + count
+       → (r : Float) → lt (lane_f32 s_new i) r ≡ true → lt (lane_f32 s_old i) r ≡ true)
+    → ((i : ℕ) → start ≤ i → i < start + count → get_or pat i 1 ≡ 0
+       → lt (lane_f32 s_old i) init.0 ≡ false)
+    → find_void_range s_new pat start count init ≡ init
+void_range_step_monotone _ _ _ _ zero init _ _ = refl
+void_range_step_monotone s_old s_new pat start (suc rem) init hmono hbest =
+    let hn : lt (lane_f32 s_new start) init.0 ≡ false ⊎ get_or pat start 1 ≢ 0 =
+        let c : (get_or pat start 1 ≡ 0) ⊎ (get_or pat start 1 ≢ 0) =
+            let t : (get_or pat start 1 < 1) ⊎ (1 ≤ get_or pat start 1) = omega in
+            elim t [ inl a ↦ inl omega | inr b ↦ inr (λ e. omega) ] in
+        elim c [
+          inl hp0 ↦
+            let ho = hbest start omega omega hp0 in
+            let hm = hmono start omega omega init.0 in
+            inl (grind (ho, hm))
+        | inr hnp ↦ inr hnp
+        ] in
+    let hstep : void_step init (lane_f32 s_new start) (get_or pat start 1) start ≡ init =
+        elim hn [ inl hlt ↦ grind (hlt) | inr hnp ↦ grind ] in
+    ap (find_void_range s_new pat (suc start) rem) hstep
+    ∙ void_range_step_monotone s_old s_new pat (suc start) rem init
+        (λ i h1 h2 r hr. hmono i omega omega r hr)
+        (λ i h1 h2 hp. hbest i omega omega hp)
+
+-- Segment-1 toroidal X coordinate identity: `start_x + lx ≡ torus_fwd size radius x lx`.
+pub seg1_torus_eq :
+    (size radius x lx : ℕ) → 2 * radius + 1 ≤ size → x < size
+    → (x < radius → lx < radius - x → (size + x - radius) + lx ≡ torus_fwd size radius x lx)
+      × (radius ≤ x → size < x - radius + (2 * radius + 1) → lx < size - (x - radius)
+         → (x - radius) + lx ≡ torus_fwd size radius x lx)
+      × (radius ≤ x → x - radius + (2 * radius + 1) ≤ size → lx < 2 * radius + 1
+         → (x - radius) + lx ≡ torus_fwd size radius x lx)
+seg1_torus_eq size radius x lx hlw hx =
+    ( λ hxr hlx.
+        let h1 : x + size + lx - radius ≡ (size + x - radius) + lx = omega in
+        let h2 : (size + x - radius) + lx < size = omega in
+        grind (h1, h2)
+    , λ hxr hover hlx.
+        let h1 : x + size + lx - radius ≡ size + ((x - radius) + lx) = omega in
+        let h2 : (x - radius) + lx < size = omega in
+        grind (h1, h2)
+    , λ hxr hfit hlx.
+        let h1 : x + size + lx - radius ≡ size + ((x - radius) + lx) = omega in
+        let h2 : (x - radius) + lx < size = omega in
+        grind (h1, h2)
+    )
+
+-- Segment-2 toroidal X coordinate identity: `k ≡ torus_fwd size radius x (split + k)`.
+pub seg2_torus_eq :
+    (size radius x k : ℕ) → 2 * radius + 1 ≤ size → x < size
+    → (x < radius → k < (2 * radius + 1) - (radius - x)
+       → k ≡ torus_fwd size radius x ((radius - x) + k))
+      × (radius ≤ x → size < x - radius + (2 * radius + 1) → k < (2 * radius + 1) - (size - (x - radius))
+         → k ≡ torus_fwd size radius x ((size - (x - radius)) + k))
+seg2_torus_eq size radius x k hlw hx =
+    ( λ hxr hk.
+        let h1 : x + size + ((radius - x) + k) - radius ≡ size + k = omega in
+        let h2 : k < size = omega in
+        grind (h1, h2)
+    , λ hxr hover hk.
+        let h1 : x + size + ((size - (x - radius)) + k) - radius ≡ 2 * size + k = omega in
+        let h2 : k < size = omega in
+        grind (h1, h2)
+    )
+
+-- Incremental `sy` step preserves `sy ≡ torus_fwd size radius y ly`.
+pub sy_step_torus_eq :
+    (size radius y ly sy : ℕ) → 2 * radius + 1 ≤ size → y < size → sy < size
+    → sy ≡ torus_fwd size radius y ly
+    → cond (eqb (sy + 1) size) 0 (sy + 1) ≡ torus_fwd size radius y (ly + 1)
+sy_step_torus_eq size radius y ly sy hlw hy hsy heq =
+    let h1 : y + size + (ly + 1) - radius ≡ (y + size + ly - radius) + 1 = omega in
+    let h2 : ((y + size + ly - radius) + 1) % size ≡ (sy + 1) % size = grind (heq) in
+    let c : (sy + 1 < size) ⊎ (sy + 1 ≡ size) = omega in
+    elim c [
+      inl hlt ↦ grind (h1, h2, hlt)
+    | inr htop ↦ grind (h1, h2, htop)
+    ]

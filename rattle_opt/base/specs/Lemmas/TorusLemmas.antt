@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: MIT
+-- Toroidal bijection, injectivity, and void-search range lemmas (0 axioms).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.three_gpu_pathtracer_base.specs use
+    find_void_range, lane_f32, pos_inf32, torus_fwd, torus_inv, void_step
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, canonicalize
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Toroidal forward map always lands in `[0, size)`.
+pub torus_fwd_lt : (size radius c p : ℕ) → 0 < size → torus_fwd size radius c p < size
+torus_fwd_lt size radius c p hs = grind
+
+pub mul_add_mod : (q r d : ℕ) → r < d → (q * d + r) % d ≡ r
+mul_add_mod q r d hr = grind
+
+pub mul_add_div : (q r d : ℕ) → r < d → (q * d + r) / d ≡ q
+mul_add_div q r d hr = grind
+
+pub idx_div_lt : (idx size : ℕ) → 0 < size → idx < size * size → idx / size < size
+idx_div_lt idx size hs hlt = grind
+
+pub div_mul_add_mod : (idx size : ℕ) → 0 < size → (idx / size) * size + (idx % size) ≡ idx
+div_mul_add_mod idx size hs = grind
+
+-- Exact left-inverse: `torus_inv size radius c (torus_fwd size radius c p) == p` for `p < size`.
+pub torus_inv_fwd :
+    (size radius c p : ℕ) → radius < size → c < size → p < size
+    → torus_inv size radius c (torus_fwd size radius c p) ≡ p
+torus_inv_fwd size radius c p hr hc hp =
+    let s = c + size + p - radius in
+    let c1 : (s < size) ⊎ (size ≤ s) = omega in
+    elim c1 [
+      inl hlt ↦
+        let m1 : s % size ≡ s = grind in
+        let m2 : s + size + radius - c ≡ 2 * size + p = omega in
+        let m3 : (2 * size + p) % size ≡ p = grind in
+        grind (m1, m2, m3)
+    | inr hge ↦
+      let c2 : (s < 2 * size) ⊎ (2 * size ≤ s) = omega in
+      elim c2 [
+        inl hlt2 ↦
+          let m1 : s % size ≡ s - size = grind in
+          let m2 : (s - size) + size + radius - c ≡ size + p = omega in
+          let m3 : (size + p) % size ≡ p = grind in
+          grind (m1, m2, m3)
+      | inr hge2 ↦
+          let m1 : s % size ≡ s - 2 * size = grind in
+          let m2 : (s - 2 * size) + size + radius - c ≡ p = omega in
+          let m3 : p % size ≡ p = grind in
+          grind (m1, m2, m3)
+      ]
+    ]
+
+-- Exact right-inverse: `torus_fwd size radius c (torus_inv size radius c s) == s` for `s < size`.
+pub torus_fwd_inv :
+    (size radius c s : ℕ) → radius < size → c < size → s < size
+    → torus_fwd size radius c (torus_inv size radius c s) ≡ s
+torus_fwd_inv size radius c s hr hc hs =
+    let t = s + size + radius - c in
+    let c1 : (t < size) ⊎ (size ≤ t) = omega in
+    elim c1 [
+      inl hlt ↦
+        let m1 : t % size ≡ t = grind in
+        let m2 : c + size + t - radius ≡ 2 * size + s = omega in
+        let m3 : (2 * size + s) % size ≡ s = grind in
+        grind (m1, m2, m3)
+    | inr hge ↦
+      let c2 : (t < 2 * size) ⊎ (2 * size ≤ t) = omega in
+      elim c2 [
+        inl hlt2 ↦
+          let m1 : t % size ≡ t - size = grind in
+          let m2 : c + size + (t - size) - radius ≡ size + s = omega in
+          let m3 : (size + s) % size ≡ s = grind in
+          grind (m1, m2, m3)
+      | inr hge2 ↦
+          let m1 : t % size ≡ t - 2 * size = grind in
+          let m2 : c + size + (t - 2 * size) - radius ≡ s = omega in
+          let m3 : s % size ≡ s = grind in
+          grind (m1, m2, m3)
+      ]
+    ]
+
+-- Injectivity of `torus_fwd` on `[0, size)`.
+pub torus_fwd_inj :
+    (size radius c p1 p2 : ℕ) → radius < size → c < size → p1 < size → p2 < size
+    → torus_fwd size radius c p1 ≡ torus_fwd size radius c p2 → p1 ≡ p2
+torus_fwd_inj size radius c p1 p2 hr hc hp1 hp2 eq =
+    sym (torus_inv_fwd size radius c p1 hr hc hp1)
+    ∙ ap (torus_inv size radius c) eq
+    ∙ torus_inv_fwd size radius c p2 hr hc hp2
+
+-- Concatenation of `find_void_range`.
+pub find_void_range_append :
+    (score : List Float) (pat : List ℕ) (start m n : ℕ) (init : Float × ℤ)
+    → find_void_range score pat start (m + n) init
+      ≡ find_void_range score pat (start + m) n (find_void_range score pat start m init)
+find_void_range_append score pat start zero n init =
+    let h1 : zero + n ≡ n = omega in
+    let h2 : start + zero ≡ start = omega in
+    ap (λ k. find_void_range score pat start k init) h1
+    ∙ sym (ap (λ s. find_void_range score pat s n init) h2)
+find_void_range_append score pat start (suc m) n init =
+    let next = void_step init (lane_f32 score start) (get_or pat start 1) start in
+    let h1 : suc m + n ≡ suc (m + n) = omega in
+    let h2 : suc start + m ≡ start + suc m = omega in
+    ap (λ k. find_void_range score pat start k init) h1
+    ∙ find_void_range_append score pat (suc start) m n next
+    ∙ ap (λ s. find_void_range score pat s n (find_void_range score pat (suc start) m next)) h2
+
+-- Single-step unfolding of `find_void_range` from the left when `i < n`.
+pub find_void_range_step :
+    (score : List Float) (pat : List ℕ) (i n : ℕ) (init : Float × ℤ)
+    → i < n
+    → find_void_range score pat i (n - i) init
+      ≡ find_void_range score pat (i + 1) (n - (i + 1))
+          (void_step init (lane_f32 score i) (get_or pat i 1) i)
+find_void_range_step score pat i n init hlt =
+    let h1 : n - i ≡ suc (n - (i + 1)) = omega in
+    let h2 : suc i ≡ i + 1 = omega in
+    let next = void_step init (lane_f32 score i) (get_or pat i 1) i in
+    ap (λ k. find_void_range score pat i k init) h1
+    ∙ ap (λ s. find_void_range score pat s (n - (i + 1)) next) h2

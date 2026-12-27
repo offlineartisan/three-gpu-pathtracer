@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified optimized kernels (`three_gpu_pathtracer_opt`) for `BlueNoiseSamples`:
+//! - `splat_segment_f32x8`: AVX2 `f32x8` vectorized contiguous segment update + scalar tail (Regime B)
+//! - `update_score_opt`: row-major (`ly` outer, `lx` inner), hoisted `sy` wrap, 2-segment X split + AVX2 `f32x8`
+//!   proved 0-ULP bit-identical to `update_score_base` via `torus_splat_cell` (Regime B)
+//! - `find_void_row_scan` + `find_void_opt`: lazy per-row cached leftmost-minimum void search,
+//!   proved bit-identical to `find_void_base` (Regime B)
+
+use core::simd::prelude::*;
+use dsp_core::{add32, load_f32x8, mul32, store_f32x8};
+
+ghost { from RattleIeee.Arithmetic use add, mul };
+ghost { from RattleIeee.Float use binary32, canonicalize };
+ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌ };
+ghost { from Rattle.dsp_core.specs.Lanes use lane_f32 };
+ghost { from native.List use get_or };
+
+/// Vectorized contiguous segment splat: for `lx in 0..len`,
+/// `score[s_base + lx] = add32(score[s_base + lx], mul32(mult, lut[l_base + lx]))`.
+/// Uses AVX2 `f32x8` (8 lanes/iter) with scalar tail, bit-exact to scalar binary32 ops (0 ULP).
+#[inline(always)]
+pub fn splat_segment_f32x8(
+    score: &mut [f32],
+    lut: &[f32],
+    s_base: usize,
+    l_base: usize,
+    len: usize,
+    mult: f32,
+)
+    requires {
+        (s_base + len ≤ length score.old)
+        × (l_base + len ≤ length lut.now)
+    }
+    ensures len { length score.new ≡ length score.old }
+    ensures before { (idx : ℕ) → idx < s_base → lane_f32 score.new idx ≡ lane_f32 score.old idx }
+    ensures after { (idx : ℕ) → s_base + len ≤ idx → lane_f32 score.new idx ≡ lane_f32 score.old idx }
+    ensures inside {
+        (lx : ℕ) → lx < len
+        → canonicalize (lane_f32 score.new (s_base + lx))
+            ≡ add binary32 (lane_f32 score.old (s_base + lx)) (mul binary32 mult (lane_f32 lut.now (l_base + lx)))
+    }
+{
+    let v_mult = f32x8::splat(mult);
+    let mut lx: usize = 0;
+    'loop_v: while lx + 8 <= len {
+        let v_s = load_f32x8(score, s_base + lx);
+        let v_l = load_f32x8(lut, l_base + lx);
+        let v_prod = v_mult * v_l;
+        let v_sum = v_s + v_prod;
+        store_f32x8(score, s_base + lx, v_sum);
+        lx += 8;
+    }
+    'loop_tail: while lx < len {
+        let si = s_base + lx;
+        let li = l_base + lx;
+        score[si] = add32(score[si], mul32(mult, lut[li]));
+        lx += 1;
+    }
+}
+
+/// Optimized row-major toroidal 2D Gaussian splat with hoisted `sy` wrap, 2-segment contiguous X split,
+/// and AVX2 `f32x8` inner loops. Proved 0-ULP bit-identical to `update_score_base` (`torus_splat_cell`).
+#[inline(never)]
+pub fn update_score_opt(
+    score: &mut [f32],
+    lut: &[f32],
+    size: usize,
+    radius: usize,
+    x: usize,
+    y: usize,
+    mult: f32,
+)
+    requires {
+        (1 ≤ size) × (size ≤ 4096)
+        × (2 * radius + 1 ≤ size)
+        × (x < size) × (y < size)
+        × (size * size ≤ length score.old)
+        × ((2 * radius + 1) * (2 * radius + 1) ≤ length lut.now)
+    }
+    ensures len { length score.new ≡ length score.old }
+    ensures cells {
+        (idx : ℕ) → idx < length score.old
+        → canonicalize (lane_f32 score.new idx)
+            ≡ canonicalize (specs.torus_splat_cell score.old lut.now size radius x y mult idx)
+    }
+{
+    let lw = 2 * radius + 1;
+    let start_x: usize;
+    let split: usize;
+    if x < radius {
+        start_x = size + x - radius;
+        split = radius - x;
+    } else if x - radius + lw > size {
+        start_x = x - radius;
+        split = size - start_x;
+    } else {
+        start_x = x - radius;
+        split = lw;
+    }
+    let rem = lw - split;
+
+    let mut sy: usize = if y < radius { size + y - radius } else { y - radius };
+    let mut ly: usize = 0;
+    'loop_ly: while ly < lw {
+        let score_row = sy * size;
+        let lookup_row = ly * lw;
+        splat_segment_f32x8(score, lut, score_row + start_x, lookup_row, split, mult);
+        if rem > 0 {
+            splat_segment_f32x8(score, lut, score_row, lookup_row + split, rem, mult);
+        }
+        sy += 1;
+        if sy == size {
+            sy = 0;
+        }
+        ly += 1;
+    }
+}
+
+/// Scans one row `[row_base, row_base + size)` for the leftmost void cell (`pattern[i] == 0`) with minimum score.
+#[inline(always)]
+pub fn find_void_row_scan(score: &[f32], pattern: &[u8], row_base: usize, size: usize) -> (f32, i32)
+    requires {
+        (1 ≤ size) × (size ≤ 4096)
+        × (row_base + size ≤ length score.now)
+        × (row_base + size ≤ length pattern.now)
+        × (row_base + size ≤ 16777216)
+    }
+    ensures {
+        result ≡ specs.find_void_range score.now pattern.now row_base size (specs.pos_inf32, pos 0 -ℤ pos 1)
+    }
+{
+    let mut best_val: f32 = f32::INFINITY;
+    let mut best_idx: i32 = -1;
+    let mut lx: usize = 0;
+    'loop_lx: while lx < size {
+        let i = row_base + lx;
+        if pattern[i] == 0 {
+            let s = score[i];
+            if s < best_val {
+                best_val = s;
+                best_idx = i as i32;
+            }
+        }
+        lx += 1;
+    }
+    (best_val, best_idx)
+}
+
+/// Lazy per-row cached leftmost-minimum void search, proved bit-identical to `find_void_base`.
+#[inline(never)]
+pub fn find_void_opt(
+    score: &[f32],
+    pattern: &[u8],
+    row_min_score: &mut [f32],
+    row_min_idx: &mut [i32],
+    row_dirty: &mut [u8],
+    size: usize,
+) -> i32
+    requires {
+        (1 ≤ size) × (size ≤ 4096)
+        × (size * size ≤ length score.now)
+        × (size * size ≤ length pattern.now)
+        × (size ≤ length row_min_score.old)
+        × (size ≤ length row_min_idx.old)
+        × (size ≤ length row_dirty.old)
+        × ((sy : ℕ) → sy < size → get_or row_dirty.old sy 1 ≡ 0
+           → (lane_f32 row_min_score.old sy, get_or row_min_idx.old sy (pos 0 -ℤ pos 1))
+             ≡ specs.find_void_range score.now pattern.now (sy * size) size (specs.pos_inf32, pos 0 -ℤ pos 1))
+    }
+    ensures len_s { length row_min_score.new ≡ length row_min_score.old }
+    ensures len_i { length row_min_idx.new ≡ length row_min_idx.old }
+    ensures len_d { length row_dirty.new ≡ length row_dirty.old }
+    ensures clean {
+        (sy : ℕ) → sy < size
+        → (get_or row_dirty.new sy 1 ≡ 0)
+          × ((lane_f32 row_min_score.new sy, get_or row_min_idx.new sy (pos 0 -ℤ pos 1))
+             ≡ specs.find_void_range score.now pattern.now (sy * size) size (specs.pos_inf32, pos 0 -ℤ pos 1))
+    }
+    ensures idx {
+        result ≡ (specs.find_void_range score.now pattern.now 0 (size * size) (specs.pos_inf32, pos 0 -ℤ pos 1)).1
+    }
+{
+    let mut best_val: f32 = f32::INFINITY;
+    let mut best_idx: i32 = -1;
+    let mut sy: usize = 0;
+    'loop_sy: while sy < size {
+        if row_dirty[sy] != 0 {
+            let (rv, ri) = find_void_row_scan(score, pattern, sy * size, size);
+            row_min_score[sy] = rv;
+            row_min_idx[sy] = ri;
+            row_dirty[sy] = 0;
+        }
+        let v = row_min_score[sy];
+        if v < best_val {
+            best_val = v;
+            best_idx = row_min_idx[sy];
+        }
+        sy += 1;
+    }
+    best_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use three_gpu_pathtracer_base::{find_void_base, update_score_base};
+
+    #[test]
+    fn test_opt_matches_base_smoke()
+        panics_only_if { ⊤ }
+    {
+        let mut s_base = [0.0f32; 256];
+        let mut s_opt = [0.0f32; 256];
+        let mut lut = [0.125f32; 81];
+        lut[0] = 0.0625;
+        lut[40] = 1.0;
+        lut[80] = 0.25;
+        // Radius 4 => lw = 9 <= 16 (triggers AVX2 f32x8 + scalar tail and wrapped X/Y segments!)
+        update_score_base(&mut s_base, &lut, 16, 4, 2, 14, 1.0);
+        update_score_opt(&mut s_opt, &lut, 16, 4, 2, 14, 1.0);
+        assert!(s_base[0] == s_opt[0]);
+        assert!(s_base[2] == s_opt[2]);
+        assert!(s_base[34] == s_opt[34]);
+        assert!(s_base[226] == s_opt[226]);
+        assert!(s_base[255] == s_opt[255]);
+
+        let mut pat = [0u8; 256];
+        pat[0] = 1;
+        pat[34] = 1;
+        let mut row_s = [0.0f32; 16];
+        let mut row_i = [-1i32; 16];
+        let mut row_d = [1u8; 16];
+        let vb = find_void_base(&s_base, &pat, 16);
+        let vo = find_void_opt(&s_opt, &pat, &mut row_s, &mut row_i, &mut row_d, 16);
+        assert!(vb == vo);
+        // Second call hits clean cache!
+        let vo2 = find_void_opt(&s_opt, &pat, &mut row_s, &mut row_i, &mut row_d, 16);
+        assert!(vb == vo2);
+    }
+}

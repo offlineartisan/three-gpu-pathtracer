@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT
+-- Re-exports `three_gpu_pathtracer_base` specs with zero duplicates.
+
+pub mod Lemmas
+
+pub from Rattle.three_gpu_pathtracer_base.specs use
+    clane_f32, find_void_range, lane_f32, pos_inf32, torus_fwd, torus_inv, torus_splat_cell,
+    void_step

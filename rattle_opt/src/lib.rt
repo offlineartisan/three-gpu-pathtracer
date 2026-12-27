@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge (`three_gpu_pathtracer_bridge`) exporting the proved base and opt
+//! Rattle kernels for direct native FFI parity and codegen verification.
+
+use three_gpu_pathtracer_base::{find_void_base, torus_wrap_mod, update_score_base};
+use three_gpu_pathtracer_opt::{find_void_opt, update_score_opt};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattle_torus_wrap_mod(coord: i32, size: usize) -> usize {
+    if size < 1 || size > 4096 || coord < -32768 || coord > 32767 {
+        return 0;
+    }
+    torus_wrap_mod(coord, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattle_update_score_base(
+    score: &mut [f32],
+    lut: &[f32],
+    size: usize,
+    radius: usize,
+    x: usize,
+    y: usize,
+    mult: f32,
+) {
+    if size < 1 || size > 4096 || radius > 2047 {
+        return;
+    }
+    let lw = 2 * radius + 1;
+    if lw > size || x >= size || y >= size {
+        return;
+    }
+    if size * size > score.len() || lw * lw > lut.len() {
+        return;
+    }
+    update_score_base(score, lut, size, radius, x, y, mult);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattle_update_score_opt(
+    score: &mut [f32],
+    lut: &[f32],
+    size: usize,
+    radius: usize,
+    x: usize,
+    y: usize,
+    mult: f32,
+) {
+    if size < 1 || size > 4096 || radius > 2047 {
+        return;
+    }
+    let lw = 2 * radius + 1;
+    if lw > size || x >= size || y >= size {
+        return;
+    }
+    if size * size > score.len() || lw * lw > lut.len() {
+        return;
+    }
+    update_score_opt(score, lut, size, radius, x, y, mult);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattle_find_void_base(score: &[f32], pattern: &[u8], size: usize) -> i32 {
+    if size < 1 || size > 4096 {
+        return -1;
+    }
+    if size * size > score.len() || size * size > pattern.len() {
+        return -1;
+    }
+    find_void_base(score, pattern, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattle_find_void_opt(
+    score: &[f32],
+    pattern: &[u8],
+    row_min_score: &mut [f32],
+    row_min_idx: &mut [i32],
+    row_dirty: &mut [u8],
+    size: usize,
+) -> i32 {
+    if size < 1 || size > 4096 {
+        return -1;
+    }
+    if size * size > score.len()
+        || size * size > pattern.len()
+        || size > row_min_score.len()
+        || size > row_min_idx.len()
+        || size > row_dirty.len()
+    {
+        return -1;
+    }
+    let mut i: usize = 0;
+    'loop_init: while i < size {
+        row_dirty[i] = 1;
+        i += 1;
+    }
+    let _cold = find_void_opt(score, pattern, row_min_score, row_min_idx, row_dirty, size);
+    find_void_opt(score, pattern, row_min_score, row_min_idx, row_dirty, size)
+}
